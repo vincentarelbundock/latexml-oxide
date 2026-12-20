@@ -341,6 +341,19 @@ pub fn run_post_processing_from_file_logged(path: &str, opts: &PostOptions) -> P
   run_post_processing_impl_logged(PostInput::File(path), opts)
 }
 
+/// Run the unsplit post pipeline directly on the core DOM, preserving its node identities.
+pub fn run_post_processing_native_logged(
+  document: &libxml::tree::Document,
+  source: &str,
+  opts: &PostOptions,
+) -> PostOutcome {
+  assert!(
+    !opts.split,
+    "native post-processing requires an unsplit document"
+  );
+  run_post_processing_impl_logged(PostInput::Native(document, source), opts)
+}
+
 fn run_post_processing_impl_logged(input: PostInput, opts: &PostOptions) -> PostOutcome {
   latexml_core::util::logger::bind_log();
   // An XML input has no core session to log what the front end held for it (`warn_at_session_start`).
@@ -362,6 +375,8 @@ enum PostInput<'a> {
   /// (`xmlReadIO`). Avoids vivifying a very large document as a Rust `String`
   /// on top of the ~11× DOM it becomes.
   File(&'a str),
+  /// A live core DOM and the path of its TeX source.
+  Native(&'a libxml::tree::Document, &'a str),
 }
 
 /// Run the post-processing pipeline on in-memory XML output.
@@ -1002,7 +1017,7 @@ fn run_post_processing_inner(
   let raw_xml: Option<&str> = match input {
     PostInput::Xml(xml) if xml.trim().is_empty() => Some("<document/>"),
     PostInput::Xml(xml) => Some(xml),
-    PostInput::File(_) => None,
+    PostInput::File(_) | PostInput::Native(..) => None,
   };
   // Best-effort output when a phase bails: echo the original XML for in-memory
   // input; for File input the source is on disk (and a failure here is itself
@@ -1077,6 +1092,7 @@ fn run_post_processing_inner(
     None
   };
 
+  let native_input = matches!(input, PostInput::Native(..));
   let front = if let Some(front) = streamed {
     // The pages are spilled: the staged handoff is read no more.
     drop(staged);
@@ -1092,6 +1108,10 @@ fn run_post_processing_inner(
         PostDocument::new_from_string(raw_xml.unwrap_or("<document/>"), doc_opts)
       },
       PostInput::File(path) => PostDocument::new_from_file(path, doc_opts),
+      PostInput::Native(doc, source) => Ok(PostDocument::new(
+        doc.clone(),
+        PostDocument::file_options(source, doc_opts),
+      )),
     };
     let doc = match parsed {
       Ok(d) => d,
@@ -1245,8 +1265,8 @@ fn run_post_processing_inner(
     //
     // One unsplit page stays resident instead, as in Perl (LaTeXML.pm L445): see
     // `SpilledPage::resident` for why that is the reparse's DOM.
-    let keep_resident =
-      !split && docs.len() == 1 && docs.iter().all(parsed_cleanly) && !spill_every_page();
+    let keep_resident = native_input
+      || (!split && docs.len() == 1 && docs.iter().all(parsed_cleanly) && !spill_every_page());
     let mut spilled_pages = Vec::with_capacity(docs.len());
     for (i, d) in docs.drain(..).enumerate() {
       let path = page_spill.path().join(format!("page-{i:07}.xml"));
@@ -1504,6 +1524,7 @@ fn run_post_processing_inner(
     proc: &mut dyn Processor,
     label: &'static str,
     selector: fn(&SpilledPage) -> bool,
+    native_input: bool,
   ) -> Result<(), ()> {
     for page_meta in pages.iter_mut().filter(|p| selector(p)) {
       let (path, dest, dest_dir) = (
@@ -1543,6 +1564,11 @@ fn run_post_processing_inner(
         post_error(label, &format!("{label} returned no page"));
         return Err(());
       };
+      if native_input {
+        // Refresh the page caches without replacing the nodes tracked by provenance.
+        page_meta.resident = Some(as_reparsed(d, path, opts));
+        continue;
+      }
       let xml = d.to_xml_string();
       drop(d);
       if resident {
@@ -1569,6 +1595,7 @@ fn run_post_processing_inner(
     &mut indexer,
     "MakeIndex",
     |p| p.needs_index,
+    native_input,
   )
   .is_err()
   {
@@ -1583,6 +1610,7 @@ fn run_post_processing_inner(
     &mut bibmaker,
     "MakeBibliography",
     |p| p.needs_bib,
+    native_input,
   );
   audit_end(t_bib);
   telemetry::phase_exit();

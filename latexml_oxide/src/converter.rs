@@ -1374,6 +1374,26 @@ impl Converter {
     }
   }
 
+  /// Build the core DOM from a named source for in-process post-processing.
+  /// The returned libxml handle retains the original nodes.
+  pub fn convert_content_to_native_document(
+    mut self,
+    name: &str,
+    content: String,
+  ) -> Result<libxml::tree::Document> {
+    arena::take_overflow_interns();
+    let result = self
+      .digest_content_with_provenance(name, content)
+      .and_then(|digested| {
+        self
+          .core
+          .convert_document(digested)
+          .map(|dom| dom.get_document().clone())
+      });
+    self.flush_log();
+    result
+  }
+
   pub fn prepare_session<'preplifetime>(
     &'preplifetime mut self,
     _opts: &'preplifetime Config,
