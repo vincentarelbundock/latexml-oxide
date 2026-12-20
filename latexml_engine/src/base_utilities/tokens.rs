@@ -551,6 +551,7 @@ fn either_case_token(token: Token, is_upper: bool) -> Token {
       prov: token.prov,
       ..Token::new(result, token.get_catcode())
     }
+    .with_transformed_text_origin(token)
   } else {
     token
   }

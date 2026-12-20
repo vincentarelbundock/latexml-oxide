@@ -16,6 +16,8 @@ extern crate rustc_hash;
 /// Auxiliary macros
 #[macro_use]
 pub mod aux_macros;
+#[cfg(feature = "text-provenance")]
+pub mod text_provenance;
 /// The Token and its Catcode
 #[macro_use]
 pub mod token;

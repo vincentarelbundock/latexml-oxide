@@ -11,6 +11,8 @@ use proc_macro2::{Ident, Punct, Spacing, Span, TokenStream};
 #[cfg(feature = "codegen")]
 use quote::{ToTokens, TokenStreamExt, quote};
 
+#[cfg(feature = "text-provenance")]
+use crate::text_provenance::OriginKind;
 use crate::{
   Digested,
   common::{
@@ -610,6 +612,23 @@ impl Tokens {
   // Using inline accessors on those assumptions
   /// substitutes the parameters (ARG catcode) in a Tokens list for concrete arguments
   pub fn substitute_parameters(&self, args: &[Option<Cow<Tokens>>]) -> Self {
+    self.substitute_parameters_impl(
+      args,
+      #[cfg(feature = "text-provenance")]
+      None,
+    )
+  }
+
+  #[cfg(feature = "text-provenance")]
+  pub(crate) fn substitute_expansion(&self, args: &[Option<Cow<Tokens>>], invocation: u32) -> Self {
+    self.substitute_parameters_impl(args, Some(invocation))
+  }
+
+  fn substitute_parameters_impl(
+    &self,
+    args: &[Option<Cow<Tokens>>],
+    #[cfg(feature = "text-provenance")] invocation: Option<u32>,
+  ) -> Self {
     // Pre-size to the template plus every present argument once: for the
     // common single-use body that is the result's length plus the parameter
     // tokens it replaces, so the push/extend loop below never regrows (a
@@ -631,6 +650,15 @@ impl Tokens {
     for token in self.0.iter() {
       if token.get_catcode() != Catcode::ARG {
         // Non-match; copy it
+        #[cfg(feature = "text-provenance")]
+        if let Some(invocation) = invocation {
+          result.push(expansion_text_origin(
+            *token,
+            invocation,
+            OriginKind::MacroDefinition,
+          ));
+          continue;
+        }
         result.push(*token);
       } else {
         let idx = token.with_str(|ts| ts.parse::<usize>().unwrap_or(0));
@@ -642,7 +670,16 @@ impl Tokens {
           // (Tokens is a Vec<Token> of `Copy` tokens). Avoids the
           // previous `clone().into_owned().unlist()` chain which
           // double-cloned the Vec when `arg` was `Cow::Borrowed`.
-          result.extend(arg.as_ref().unlist_ref().iter().copied());
+          let tokens = arg.as_ref().unlist_ref().iter().copied();
+          #[cfg(feature = "text-provenance")]
+          if let Some(invocation) = invocation {
+            result.extend(
+              tokens
+                .map(|token| expansion_text_origin(token, invocation, OriginKind::MacroArgument)),
+            );
+            continue;
+          }
+          result.extend(tokens);
         }
       }
     }

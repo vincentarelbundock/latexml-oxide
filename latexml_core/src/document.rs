@@ -3704,6 +3704,8 @@ impl Document {
     }
     if *content != ocontent {
       self.node.set_content(&format!("{head}{content}"))?;
+      #[cfg(feature = "text-provenance")]
+      crate::text_provenance::transformed(&self.node);
     }
     Ok(())
   }
@@ -3891,6 +3893,24 @@ impl Document {
     Ok(())
   }
 
+  #[cfg(feature = "text-provenance")]
+  fn record_text_provenance(&self, node: &Node, text: &str) {
+    use crate::text_provenance::{self, OriginKind};
+
+    if !text_provenance::is_active() {
+      return;
+    }
+    let origin = match self.box_to_absorb.as_ref().map(Digested::data) {
+      Some(DigestedData::TBox(tbox)) => match tbox.borrow().tokens.unlist_ref().as_slice() {
+        [token] => crate::token::text_origin(token, text),
+        [] => (OriginKind::Generated, None, None),
+        _ => (OriginKind::Unknown, None, None),
+      },
+      _ => (OriginKind::Generated, None, None),
+    };
+    text_provenance::append(node, text, origin);
+  }
+
   fn open_text_internal(&mut self, text: &str) -> Result<Node> {
     // Consume the verbatim-space handoff (see `verbatim_space_pending`);
     // taking it here keeps the flag from leaking into unrelated calls.
@@ -3905,7 +3925,12 @@ impl Document {
     // well-formed (shared policy with `set_attribute`, see `xml_sanitize`).
     if let Cow::Owned(cleaned) = xml_sanitize(text) {
       self.verbatim_space_pending = force_whitespace; // re-arm for the recursion
-      return self.open_text_internal(&cleaned);
+      let node = self.open_text_internal(&cleaned)?;
+      #[cfg(feature = "text-provenance")]
+      if !cleaned.is_empty() && node.get_type() == Some(NodeType::TextNode) {
+        crate::text_provenance::transformed(&node);
+      }
+      return Ok(node);
     }
     if self.node.get_type() == Some(NodeType::TextNode) {
       // current node already is a text node.
@@ -3948,8 +3973,12 @@ impl Document {
             .node
             .set_content(&s!("{}{}", &content[..split], decoded))?;
         }
+        #[cfg(feature = "text-provenance")]
+        crate::text_provenance::transformed(&self.node);
       } else {
         self.node.append_text(text)?;
+        #[cfg(feature = "text-provenance")]
+        self.record_text_provenance(&self.node, text);
       }
     }
     // Perl lines 1139-1144: if lastChild is a comment node and its previous sibling is
@@ -4000,6 +4029,11 @@ impl Document {
       if point.get_last_child().as_ref() == Some(&node) {
         // `node` was appended (not merged) — it is live and current.
         self.set_node(&node);
+        #[cfg(feature = "text-provenance")]
+        {
+          crate::text_provenance::forget(&node);
+          self.record_text_provenance(&node, text);
+        }
       } else if let Some(merged) = point.get_last_child()
         && merged.get_type() == Some(NodeType::TextNode)
       {
@@ -4010,6 +4044,8 @@ impl Document {
         // the spaces' text node (witnesses nucl-ex0511052, 2208.08472; guard
         // `perfect_kernel_batch78a::text_after_a_space_only_formula_is_ligatured`).
         self.set_node(&merged);
+        #[cfg(feature = "text-provenance")]
+        self.record_text_provenance(&merged, text);
       } else {
         self.set_node(&point);
       }
@@ -4157,7 +4193,26 @@ impl Document {
     // `xml_sanitize`). Witness: astro-ph0202376 (a paper that produces math
     // tokens with \char0 / NUL bytes embedded in their content). Matches
     // Perl's libxml behavior which silently drops NULs in text content.
-    node.append_text(&xml_sanitize(text))?;
+    #[cfg(feature = "text-provenance")]
+    let previous = crate::text_provenance::is_active()
+      .then(|| node.get_last_child())
+      .flatten();
+    let cleaned = xml_sanitize(text);
+    node.append_text(&cleaned)?;
+    #[cfg(feature = "text-provenance")]
+    if crate::text_provenance::is_active()
+      && let Some(child) = node.get_last_child()
+      && child.get_type() == Some(NodeType::TextNode)
+    {
+      if previous.as_ref() != Some(&child) {
+        crate::text_provenance::forget(&child);
+      }
+      if cleaned == text {
+        self.record_text_provenance(&child, text);
+      } else {
+        crate::text_provenance::transformed(&child);
+      }
+    }
     // print STDERR "Trying Math Ligatures at \"$string\"\n";
     if !state::get_nomathparse_flag() {
       self.apply_math_ligatures(&mut node)?;
@@ -4205,7 +4260,12 @@ impl Document {
     if let Some((nmatched, newstring, attr)) = matcher(self, node)? {
       let mut boxes = VecDeque::new();
       boxes.push_front(self.get_node_box(node).unwrap());
-      node.get_first_child().unwrap().set_content(&newstring)?;
+      let mut child = node.get_first_child().unwrap();
+      child.set_content(&newstring)?;
+      #[cfg(feature = "text-provenance")]
+      if child.get_type() == Some(NodeType::TextNode) {
+        crate::text_provenance::transformed(&child);
+      }
       // `nmatched - 1` (usize) underflows to usize::MAX if a matcher returns a
       // zero-length match, spinning `get_prev_sibling().unwrap()` until it
       // panics. Saturate: a 0/1-length match removes no prior siblings.
@@ -6204,6 +6264,8 @@ impl Document {
   /// entries that point INTO it. Not `unrecord_node_ids`: a discard often follows a copy (`append_tree`) that
   /// re-recorded the SAME id strings for the copies, and those live entries stay. One walk, as `purge_node_boxes_rec`.
   fn forget_freed_subtree(&mut self, node: &Node) {
+    #[cfg(feature = "text-provenance")]
+    crate::text_provenance::forget(node);
     self.node_boxes.remove(&node.to_hashable());
     if node.get_type() != Some(NodeType::ElementNode) {
       return;
@@ -8900,6 +8962,18 @@ impl Document {
           self.append_tree_checked(node, child.get_child_nodes(), checked)?;
         },
         Some(NodeType::TextNode) => {
+          #[cfg(feature = "text-provenance")]
+          if crate::text_provenance::is_active() {
+            let text = child.get_content();
+            let copy = crate::text_provenance::save_copy(&child, &text);
+            node.append_text(&text)?;
+            if let Some(index) = copy
+              && let Some(appended) = node.get_last_child()
+            {
+              crate::text_provenance::apply_copy(&appended, index);
+            }
+            continue;
+          }
           child
             .as_readonly()
             .with_content(|text| node.append_text(text))?;

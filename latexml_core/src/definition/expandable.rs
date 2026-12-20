@@ -56,6 +56,18 @@ use crate::{
   whatsit::Whatsit,
 };
 
+#[cfg(feature = "text-provenance")]
+fn expanded_body(body: &[Token], invocation: u32) -> Tokens {
+  use crate::text_provenance::OriginKind;
+  Tokens::new(
+    body
+      .iter()
+      .copied()
+      .map(|token| expansion_text_origin(token, invocation, OriginKind::MacroDefinition))
+      .collect(),
+  )
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ExpandableOptions {
   pub locked:             bool,
@@ -569,12 +581,19 @@ impl Expandable {
         Ok(result)
       },
       Some(ExpansionBody::Tokens(tokens)) => {
+        #[cfg(feature = "text-provenance")]
+        let invocation = get_current_token().map_or(0, |token| token.loc);
         let result = if self.paramlist.is_none() {
           // Case: Trivial macro
           // Profiling: not implemented (Perl: startProfiling($profiled, 'expand'))
           // Tracing: Perl prints tracingCSName -> tracetoString(expansion)
           // Not implemented — silently skip to avoid panic on \tracingmacros=1
-          Tokens::new(self.parameterless_body(tokens, once_only)?.to_vec())
+          let body = self.parameterless_body(tokens, once_only)?;
+          #[cfg(feature = "text-provenance")]
+          let output = expanded_body(body, invocation);
+          #[cfg(not(feature = "text-provenance"))]
+          let output = Tokens::new(body.to_vec());
+          output
         } else {
           let args = if let Some(ref parms) = self.paramlist {
             // A call that does not match its `\def` (tex.web §398): reported,
@@ -598,9 +617,17 @@ impl Expandable {
             for arg in args.iter() {
               args_tks.push(arg.as_tokens()?);
             }
-            tokens.substitute_parameters(args_tks.as_slice())
+            #[cfg(feature = "text-provenance")]
+            let output = tokens.substitute_expansion(args_tks.as_slice(), invocation);
+            #[cfg(not(feature = "text-provenance"))]
+            let output = tokens.substitute_parameters(args_tks.as_slice());
+            output
           } else {
-            tokens.clone()
+            #[cfg(feature = "text-provenance")]
+            let output = expanded_body(tokens.unlist_ref(), invocation);
+            #[cfg(not(feature = "text-provenance"))]
+            let output = tokens.clone();
+            output
           }
         };
         // Profiling: Perl appends T_MARKER(profiled) for exclusive profiling

@@ -1687,20 +1687,42 @@ impl From<&str> for Token {
 // this holds the (source, line, col). Appended in `read_token`, read by the
 // digestion consumer to give a text run its true span. Cleared per conversion.
 // See docs/performance/SOURCE_PROVENANCE.md §3.1.1.
+#[cfg(feature = "text-provenance")]
+use crate::text_provenance::{OriginKind, SourceRange, is_active};
+
+#[cfg(feature = "text-provenance")]
+#[derive(Clone, Copy)]
+struct TextOrigin {
+  kind:          OriginKind,
+  // The source start remains in TOKEN_ORIGINS. Zero means there is no source range.
+  end:           u32,
+  invocation:    u32,
+  html_location: bool,
+}
+
+#[cfg(feature = "text-provenance")]
+impl TextOrigin {
+  const UNKNOWN: Self = Self {
+    kind:          OriginKind::Unknown,
+    end:           0,
+    invocation:    0,
+    html_location: true,
+  };
+}
+
+#[cfg(feature = "text-provenance")]
+thread_local! {
+  static TEXT_ORIGINS: std::cell::RefCell<Vec<TextOrigin>> =
+    const { std::cell::RefCell::new(Vec::new()) };
+}
+
 #[cfg(feature = "token-locators")]
 #[derive(Clone, Copy, Debug)]
 pub struct TokenStart {
   pub source:    SymStr,
   pub line:      u32,
   pub col:       u32,
-  /// `true` when this origin was *inherited* from a macro invocation rather
-  /// than read directly from a mouth — i.e. the token is synthesized
-  /// expansion output (`\today → "May 25, 2026"`) attributed to its `\today`
-  /// call site. The content-range recovery in `constructor::child_span`
-  /// prefers genuine (read-from-source) origins and only falls back to
-  /// inherited ones, so a `\section{Intro}`'s structural body literals — now
-  /// carrying an inherited origin — never widen the title's content-exact
-  /// span. See docs/performance/SOURCE_PROVENANCE.md §3.1.3.
+  /// Synthesized output inherited this location from its invocation.
   pub inherited: bool,
 }
 
@@ -1711,55 +1733,246 @@ thread_local! {
 }
 
 /// Append a token's source start, returning its 1-based handle (`0` is reserved
-/// for "no origin"). Only called on the source-map precision path.
+/// for "no origin").
 #[cfg(feature = "token-locators")]
 pub fn push_token_origin(source: SymStr, line: u32, col: u32) -> u32 {
-  TOKEN_ORIGINS.with(|o| {
-    let mut v = o.borrow_mut();
-    v.push(TokenStart {
-      source,
-      line,
-      col,
-      inherited: false,
-    });
-    v.len() as u32 // index + 1
+  append_token_origin(TokenStart {
+    source,
+    line,
+    col,
+    inherited: false,
   })
 }
 
-/// Derive an *inherited* origin from an existing handle: look up the
-/// invocation token's start, push a copy flagged `inherited`, and return its
-/// new handle (`0` if `handle` is the no-origin sentinel or out of range). One
-/// call per macro expansion; the returned handle is shared by every synthesized
-/// result token. See `push_token_origin` and docs/performance/SOURCE_PROVENANCE.md §3.1.3.
+/// Derive an inherited origin from an existing handle. One handle can be
+/// shared by every synthesized token of a macro expansion.
 #[cfg(feature = "token-locators")]
 pub fn push_inherited_origin(handle: u32) -> u32 {
-  if handle == 0 {
+  let Some(mut start) = get_origin_entry(handle) else {
     return 0;
+  };
+  start.inherited = true;
+  let inherited = append_token_origin(start);
+  #[cfg(feature = "text-provenance")]
+  if is_active() {
+    let origin = get_text_origin(handle);
+    set_text_origin(inherited, TextOrigin {
+      kind:          OriginKind::Generated,
+      end:           0,
+      invocation:    invocation_handle(handle, origin),
+      html_location: origin.html_location,
+    });
   }
-  TOKEN_ORIGINS.with(|o| {
-    let mut v = o.borrow_mut();
-    let Some(mut start) = v.get((handle - 1) as usize).copied() else {
-      return 0;
-    };
-    start.inherited = true;
-    v.push(start);
-    v.len() as u32
+  inherited
+}
+
+/// Resolve a token handle to its HTML source-map origin.
+#[cfg(feature = "token-locators")]
+pub fn get_token_origin(handle: u32) -> Option<TokenStart> {
+  #[cfg(feature = "text-provenance")]
+  if !get_text_origin(handle).html_location {
+    return None;
+  }
+  get_origin_entry(handle)
+}
+
+#[cfg(feature = "token-locators")]
+fn get_origin_entry(handle: u32) -> Option<TokenStart> {
+  let index = handle.checked_sub(1)? as usize;
+  TOKEN_ORIGINS.with(|origins| origins.borrow().get(index).copied())
+}
+
+#[cfg(feature = "token-locators")]
+fn append_token_origin(start: TokenStart) -> u32 {
+  TOKEN_ORIGINS.with(|origins| {
+    let mut origins = origins.borrow_mut();
+    origins.push(start);
+    origins.len() as u32
   })
 }
 
-/// Resolve a token `loc` handle to its origin (`None` for the `0` sentinel or an
-/// out-of-range handle).
-#[cfg(feature = "token-locators")]
-pub fn get_token_origin(handle: u32) -> Option<TokenStart> {
-  if handle == 0 {
+#[cfg(feature = "text-provenance")]
+fn get_text_origin(handle: u32) -> TextOrigin {
+  let Some(index) = handle.checked_sub(1) else {
+    return TextOrigin::UNKNOWN;
+  };
+  TEXT_ORIGINS.with(|origins| {
+    origins
+      .borrow()
+      .get(index as usize)
+      .copied()
+      .unwrap_or(TextOrigin::UNKNOWN)
+  })
+}
+
+#[cfg(feature = "text-provenance")]
+fn set_text_origin(handle: u32, origin: TextOrigin) {
+  TEXT_ORIGINS.with(|origins| {
+    let mut origins = origins.borrow_mut();
+    let index = (handle - 1) as usize;
+    if index >= origins.len() {
+      origins.resize(index + 1, TextOrigin::UNKNOWN);
+    }
+    origins[index] = origin;
+  });
+}
+
+/// Record a lexical range without changing the location used by the HTML source map.
+#[cfg(feature = "text-provenance")]
+pub(crate) fn set_literal_text_origin(handle: u32, end: u32) {
+  if is_active() {
+    set_text_origin(handle, TextOrigin {
+      kind: OriginKind::Literal,
+      end,
+      ..TextOrigin::UNKNOWN
+    });
+  }
+}
+
+#[cfg(feature = "text-provenance")]
+fn text_range(handle: u32, end: u32) -> Option<SourceRange> {
+  if end == 0 {
     return None;
   }
-  TOKEN_ORIGINS.with(|o| o.borrow().get((handle - 1) as usize).copied())
+  let start = get_origin_entry(handle)?;
+  Some(SourceRange {
+    file: start.source,
+    line: start.line,
+    start: start.col,
+    end,
+  })
+}
+
+/// Return the text origin associated with a token when it reaches digestion.
+#[cfg(feature = "text-provenance")]
+pub fn text_origin(
+  token: &Token,
+  text: &str,
+) -> (OriginKind, Option<SourceRange>, Option<SourceRange>) {
+  let origin = get_text_origin(token.loc);
+  let source = text_range(token.loc, origin.end);
+  let invocation = text_range(origin.invocation, get_text_origin(origin.invocation).end);
+  if matches!(
+    origin.kind,
+    OriginKind::Literal | OriginKind::MacroArgument | OriginKind::MacroDefinition
+  ) && (!token.with_str(|spelling| spelling == text)
+    || source.is_some_and(|range| range.end - range.start != text.chars().count() as u32))
+  {
+    return (OriginKind::Unknown, None, invocation);
+  }
+  (origin.kind, source, invocation)
+}
+
+#[cfg(feature = "text-provenance")]
+fn invocation_handle(handle: u32, origin: TextOrigin) -> u32 {
+  if origin.invocation != 0 {
+    origin.invocation
+  } else if origin.end != 0 {
+    handle
+  } else {
+    0
+  }
+}
+
+#[cfg(feature = "text-provenance")]
+pub(crate) fn expansion_text_origin(mut token: Token, invocation: u32, kind: OriginKind) -> Token {
+  if !is_active() {
+    return token;
+  }
+  let mut origin = get_text_origin(token.loc);
+  match (origin.kind, kind) {
+    (OriginKind::Literal, _) | (OriginKind::MacroArgument, OriginKind::MacroDefinition) => {},
+    _ => return token,
+  }
+  let call = invocation_handle(invocation, get_text_origin(invocation));
+  origin.kind = kind;
+  if call != 0 {
+    origin.invocation = call;
+  }
+  if let Some(start) = get_origin_entry(token.loc) {
+    token.loc = append_token_origin(start);
+    set_text_origin(token.loc, origin);
+  }
+  token
+}
+
+#[cfg(feature = "text-provenance")]
+pub(crate) fn inherit_expansion_text_origin(invocation: u32, tokens: &mut Tokens) {
+  if !is_active() {
+    return;
+  }
+  let call = invocation_handle(invocation, get_text_origin(invocation));
+  let Some(call_start) = get_origin_entry(call) else {
+    return;
+  };
+  let generated = TextOrigin {
+    kind:          OriginKind::Generated,
+    end:           0,
+    invocation:    call,
+    html_location: false,
+  };
+  let mut shared = None;
+  for token in tokens.unlist_mut() {
+    if !matches!(get_text_origin(token.loc).kind, OriginKind::Unknown) {
+      continue;
+    }
+    token.loc = if let Some(start) = get_origin_entry(token.loc) {
+      let handle = append_token_origin(start);
+      set_text_origin(handle, TextOrigin {
+        html_location: true,
+        ..generated
+      });
+      handle
+    } else {
+      *shared.get_or_insert_with(|| {
+        let handle = append_token_origin(call_start);
+        set_text_origin(handle, generated);
+        handle
+      })
+    };
+  }
+}
+
+impl Token {
+  /// Pass a transformed character's source provenance to its replacement.
+  pub fn with_transformed_text_origin(self, original: Token) -> Self {
+    #[cfg(feature = "text-provenance")]
+    {
+      if !is_active() {
+        return self;
+      }
+      let mut replacement = self;
+      let call = state::get_current_token().map_or(0, |token| {
+        invocation_handle(token.loc, get_text_origin(token.loc))
+      });
+      if let Some(start) = get_origin_entry(original.loc) {
+        let origin = get_text_origin(original.loc);
+        replacement.loc = append_token_origin(start);
+        set_text_origin(replacement.loc, TextOrigin {
+          kind:          OriginKind::Transformed,
+          end:           origin.end,
+          invocation:    if call == 0 { origin.invocation } else { call },
+          // The replacement previously carried no HTML locator.
+          html_location: false,
+        });
+      }
+      replacement
+    }
+    #[cfg(not(feature = "text-provenance"))]
+    {
+      let _ = original;
+      self
+    }
+  }
 }
 
 /// Reset the arena at the start of a conversion (handles are per-conversion).
 #[cfg(feature = "token-locators")]
-pub fn clear_token_origins() { TOKEN_ORIGINS.with(|o| o.borrow_mut().clear()); }
+pub fn clear_token_origins() {
+  TOKEN_ORIGINS.with(|origins| origins.borrow_mut().clear());
+  #[cfg(feature = "text-provenance")]
+  TEXT_ORIGINS.with(|origins| origins.borrow_mut().clear());
+}
 
 #[cfg(test)]
 mod tests {

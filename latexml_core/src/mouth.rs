@@ -95,6 +95,8 @@ pub struct Mouth {
   notes:                  bool,
   at_eof:                 bool,
   nchars:                 usize,
+  #[cfg(feature = "text-provenance")]
+  original_nchars:        usize,
   colno:                  usize,
   lineno:                 usize,
   /// Source start `(lineno, colno)` of the most recently *begun* token,
@@ -181,6 +183,8 @@ impl Mouth {
       notes: self.notes,
       at_eof: self.at_eof,
       nchars: self.nchars,
+      #[cfg(feature = "text-provenance")]
+      original_nchars: self.original_nchars,
       colno: self.colno,
       lineno: self.lineno,
       last_token_start: self.last_token_start,
@@ -235,6 +239,8 @@ impl Default for Mouth {
       last_token_start:       (0, 0),
       chars:                  VecDeque::new(),
       nchars:                 0,
+      #[cfg(feature = "text-provenance")]
+      original_nchars:        0,
       source:                 String::from("Anonymous String"),
       source_sym:             crate::pin!("Anonymous String"),
       shortsource:            s!("String"),
@@ -1390,6 +1396,10 @@ impl Mouth {
         self.chars.clear();
         self.chars.extend(line.chars());
         self.nchars = self.chars.len();
+        #[cfg(feature = "text-provenance")]
+        {
+          self.original_nchars = self.nchars;
+        }
         // In state N, skip leading spaces & ignored, possibly decoding (trailing space removed
         // above)
         let mut peeked = false;
@@ -1477,8 +1487,16 @@ impl Mouth {
         #[cfg(feature = "token-locators")]
         if let Some(mut token) = Mouth::dispatch_char(self, ch, cc) {
           let (line, col0) = self.last_token_start;
-          token.loc =
-            crate::token::push_token_origin(self.source_sym, line as u32, (col0 + 1) as u32);
+          token.loc = push_token_origin(self.source_sym, line as u32, (col0 + 1) as u32);
+          #[cfg(feature = "text-provenance")]
+          if (self.is_document_text() || self.is_file_level())
+            && self.nchars == self.original_nchars
+            && cc != Catcode::EOL
+            && (cc != Catcode::SPACE || ch == ' ')
+          {
+            let end = (self.colno + 1).max(col0 + 2) as u32;
+            set_literal_text_origin(token.loc, end);
+          }
           return Some(token);
         } // Else, repeat till we get something or run out.
       }
@@ -1580,6 +1598,11 @@ impl Mouth {
     self.chars.clear();
     self.chars.extend(line.chars());
     self.nchars = self.chars.len();
+    #[cfg(feature = "text-provenance")]
+    {
+      // This buffer's column zero is at the start of the restored fragment.
+      self.original_nchars = 0;
+    }
     self.colno = 0;
     self.caret_bytes.clear();
   }
