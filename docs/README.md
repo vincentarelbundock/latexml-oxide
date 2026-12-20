@@ -123,6 +123,7 @@ equivalent of (source provenance, the schema documentation site).
 | [`performance/CORTEX_WORKER_HARNESS.md`](performance/CORTEX_WORKER_HARNESS.md) | `cortex_worker --harness`: one conversion per process, memory guards, deployment, and the TeX Live apt list arXiv needs. |
 | [`performance/TELEMETRY.md`](performance/TELEMETRY.md) | The per-job telemetry schema of `cortex_worker` runs. |
 | [`performance/SOURCE_PROVENANCE.md`](performance/SOURCE_PROVENANCE.md) | The source↔preview design over a shared locator substrate (issues #47/#92). |
+| [`performance/TEXT_PROVENANCE.md`](performance/TEXT_PROVENANCE.md) | Capturing text origins and locating output text nodes for source-aware tooling. |
 | [`performance/SCHEMA_DOCUMENTATION.md`](performance/SCHEMA_DOCUMENTATION.md) | The RelaxNG Compact schema rendered as a rustdoc-styled HTML site. |
 
 ## 📚 Reference collections
