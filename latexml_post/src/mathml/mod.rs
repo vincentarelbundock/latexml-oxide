@@ -1018,6 +1018,14 @@ pub fn pmml_text_aux(doc: &PostDocument, node: &Node, attrs: &TextAttrs) -> Vec<
       if tail_trimmed.len() != text.len() {
         text = format!("{tail_trimmed}\u{00A0}");
       }
+      #[cfg(feature = "text-provenance")]
+      let attributes = {
+        let mut attributes = attributes;
+        if let Some(index) = latexml_core::text_provenance::save_copy(node, &text) {
+          attributes.insert("_text_provenance".to_string(), index.to_string());
+        }
+        attributes
+      };
       vec![NodeData::Element {
         tag:        "m:mtext".to_string(),
         attributes: (!attributes.is_empty()).then_some(attributes),

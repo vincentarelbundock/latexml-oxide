@@ -1515,6 +1515,16 @@ impl PostDocument {
                 }
               }
               self.add_nodes(&mut new_node, children);
+              #[cfg(feature = "text-provenance")]
+              if tag == "m:mtext"
+                && let Some(index) = attributes
+                  .as_ref()
+                  .and_then(|attrs| attrs.get("_text_provenance"))
+                && let Ok(index) = index.parse()
+                && let Some(text) = new_node.get_first_child()
+              {
+                latexml_core::text_provenance::apply_copy(&text, index);
+              }
             }
           } else {
             Warn!(

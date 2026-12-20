@@ -973,9 +973,34 @@ impl Processor for XSLT {
     // we don't lean on libxslt's undocumented thread-safety (mirroring
     // the caution that resolved KWARC/rust-libxslt issue #6).
     let result_doc = with_cached_stylesheet(&stylesheet_path, |stylesheet| {
-      stylesheet
+      #[cfg(feature = "text-provenance")]
+      let shadow = match stylesheet_path.strip_prefix(embedded_xslt::URL_PREFIX) {
+        Some(
+          "LaTeXML-html4.xsl" | "LaTeXML-html5.xsl" | "LaTeXML-xhtml.xsl" | "LaTeXML-xhtml5.xsl",
+        ) => crate::text_provenance::shadow(&transform_doc),
+        _ => None,
+      };
+      #[cfg(feature = "text-provenance")]
+      let shadow_params = shadow.as_ref().map(|_| params.clone());
+
+      let output = stylesheet
         .transform(transform_doc, params)
-        .map_err(|e| PostError::Processing(format!("XSLT transformation failed: {}", e)))
+        .map_err(|e| PostError::Processing(format!("XSLT transformation failed: {}", e)))?;
+
+      #[cfg(feature = "text-provenance")]
+      {
+        let shadow_output = shadow
+          .zip(shadow_params)
+          .and_then(|((doc, markers), params)| {
+            stylesheet
+              .transform(doc, params)
+              .ok()
+              .map(|doc| (doc, markers))
+          });
+        crate::text_provenance::record(&output, shadow_output);
+      }
+
+      Ok(output)
     })?;
     // Transform done — the libxslt-global critical section is over. Release the
     // lock BEFORE wrapping the result: `result_doc` is the transform's fresh,

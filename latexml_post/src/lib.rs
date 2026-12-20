@@ -74,6 +74,8 @@ pub mod sqlite_store;
 pub mod stream_split;
 pub mod svg;
 pub mod tex_math;
+#[cfg(feature = "text-provenance")]
+pub mod text_provenance;
 pub mod unicode;
 pub mod unicode_math;
 pub mod writer;
