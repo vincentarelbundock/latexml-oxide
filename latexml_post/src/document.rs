@@ -1515,6 +1515,15 @@ impl PostDocument {
                 }
               }
               self.add_nodes(&mut new_node, children);
+              #[cfg(feature = "compiler-observers")]
+              if let Some(observer) = latexml_core::observer::xml()
+                && tag == "m:mtext"
+                && let Some(index) = attributes.as_ref().and_then(|attrs| attrs.get("_xml_copy"))
+                && let Ok(index) = index.parse()
+                && let Some(text) = new_node.get_first_child()
+              {
+                observer.apply_copy(&text, index);
+              }
             }
           } else {
             Warn!(

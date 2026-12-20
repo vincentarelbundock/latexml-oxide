@@ -95,6 +95,8 @@ pub struct Mouth {
   notes:                  bool,
   at_eof:                 bool,
   nchars:                 usize,
+  #[cfg(feature = "compiler-observers")]
+  original_nchars:        usize,
   colno:                  usize,
   lineno:                 usize,
   /// Source start `(lineno, colno)` of the most recently *begun* token,
@@ -181,6 +183,8 @@ impl Mouth {
       notes: self.notes,
       at_eof: self.at_eof,
       nchars: self.nchars,
+      #[cfg(feature = "compiler-observers")]
+      original_nchars: self.original_nchars,
       colno: self.colno,
       lineno: self.lineno,
       last_token_start: self.last_token_start,
@@ -255,6 +259,9 @@ impl Default for Mouth {
       buffered_line_is_bytes: false,
       line_is_bytes:          false,
       caret_bytes:            Vec::new(),
+
+      #[cfg(feature = "compiler-observers")]
+      original_nchars:                                        0,
     }
   }
 }
@@ -1390,6 +1397,10 @@ impl Mouth {
         self.chars.clear();
         self.chars.extend(line.chars());
         self.nchars = self.chars.len();
+        #[cfg(feature = "compiler-observers")]
+        {
+          self.original_nchars = self.nchars;
+        }
         // In state N, skip leading spaces & ignored, possibly decoding (trailing space removed
         // above)
         let mut peeked = false;
@@ -1479,6 +1490,15 @@ impl Mouth {
           let (line, col0) = self.last_token_start;
           token.loc =
             crate::token::push_token_origin(self.source_sym, line as u32, (col0 + 1) as u32);
+          #[cfg(feature = "compiler-observers")]
+          if let Some(hook) = crate::observer::current()
+            && (self.is_document_text() || self.is_file_level())
+            && self.nchars == self.original_nchars
+            && cc != Catcode::EOL
+            && (cc != Catcode::SPACE || ch == ' ')
+          {
+            (hook.lexical)(token.loc, (self.colno + 1).max(col0 + 2) as u32);
+          }
           return Some(token);
         } // Else, repeat till we get something or run out.
       }
@@ -1580,6 +1600,11 @@ impl Mouth {
     self.chars.clear();
     self.chars.extend(line.chars());
     self.nchars = self.chars.len();
+    #[cfg(feature = "compiler-observers")]
+    {
+      // Columns now count from the restored fragment, not the physical line.
+      self.original_nchars = 0;
+    }
     self.colno = 0;
     self.caret_bytes.clear();
   }

@@ -49,6 +49,7 @@ codegen = ["dep:proc-macro2", "dep:quote"]
 # every token-constructing crate and propagated from `latexml_oxide` so the cfg
 # resolves consistently inside cross-crate macro expansions.
 token-locators = []
+compiler-observers = ["token-locators"]
 
 [dependencies]
 # Inflating PDF object streams to reach a page box (`util::image`). Already a

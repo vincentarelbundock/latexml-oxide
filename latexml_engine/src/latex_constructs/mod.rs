@@ -2971,6 +2971,7 @@ fn lx_read_and_change_case(
           prov: tok.prov,
           ..Token::new(new_str, cc)
         }
+        .with_transformed_text_origin(tok)
       } else {
         tok
       };

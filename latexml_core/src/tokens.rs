@@ -610,6 +610,20 @@ impl Tokens {
   // Using inline accessors on those assumptions
   /// substitutes the parameters (ARG catcode) in a Tokens list for concrete arguments
   pub fn substitute_parameters(&self, args: &[Option<Cow<Tokens>>]) -> Self {
+    self.substitute_parameters_impl(
+      args,
+      #[cfg(feature = "compiler-observers")]
+      None,
+    )
+  }
+
+  pub(crate) fn substitute_parameters_impl(
+    &self,
+    args: &[Option<Cow<Tokens>>],
+    #[cfg(feature = "compiler-observers")] invocation: Option<u32>,
+  ) -> Self {
+    #[cfg(feature = "compiler-observers")]
+    let event = invocation.zip(crate::observer::current());
     // Pre-size to the template plus every present argument once: for the
     // common single-use body that is the result's length plus the parameter
     // tokens it replaces, so the push/extend loop below never regrows (a
@@ -632,6 +646,10 @@ impl Tokens {
       if token.get_catcode() != Catcode::ARG {
         // Non-match; copy it
         result.push(*token);
+        #[cfg(feature = "compiler-observers")]
+        if let Some((call, hook)) = event {
+          (hook.substitute)(result.last_chunk_mut::<1>().unwrap(), call, false);
+        }
       } else {
         let idx = token.with_str(|ts| ts.parse::<usize>().unwrap_or(0));
         if idx > 0
@@ -642,7 +660,13 @@ impl Tokens {
           // (Tokens is a Vec<Token> of `Copy` tokens). Avoids the
           // previous `clone().into_owned().unlist()` chain which
           // double-cloned the Vec when `arg` was `Cow::Borrowed`.
+          #[cfg(feature = "compiler-observers")]
+          let start = result.len();
           result.extend(arg.as_ref().unlist_ref().iter().copied());
+          #[cfg(feature = "compiler-observers")]
+          if let Some((call, hook)) = event {
+            (hook.substitute)(&mut result[start..], call, true);
+          }
         }
       }
     }

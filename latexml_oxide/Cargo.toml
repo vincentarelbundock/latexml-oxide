@@ -156,6 +156,7 @@ token-locators = [
   "latexml_contrib/token-locators",
   "latexml_math_parser/token-locators",
 ]
+compiler-observers = ["token-locators", "latexml_post/compiler-observers", "latexml_core/compiler-observers"]
 # Static in-process libkpathsea on windows-msvc (forwards to
 # latexml_core/kpathsea-build-from-source → the kpathsea crate's build-from-source).
 # Off by default; inert off windows-msvc. The Windows distribution build opts in

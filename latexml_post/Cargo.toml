@@ -21,6 +21,9 @@ ignored = ["flate2"]
 name = "latexml_post"
 crate-type = ["lib"]
 
+[features]
+compiler-observers = ["latexml_core/compiler-observers"]
+
 [dependencies]
 libxml = "0.3.28"
 libxslt = "0.1.5"

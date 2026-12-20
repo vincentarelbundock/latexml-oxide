@@ -1018,6 +1018,16 @@ pub fn pmml_text_aux(doc: &PostDocument, node: &Node, attrs: &TextAttrs) -> Vec<
       if tail_trimmed.len() != text.len() {
         text = format!("{tail_trimmed}\u{00A0}");
       }
+      #[cfg(feature = "compiler-observers")]
+      let attributes = {
+        let mut attributes = attributes;
+        if let Some(observer) = latexml_core::observer::xml()
+          && let Some(index) = observer.save_copy(node, &text)
+        {
+          attributes.insert("_xml_copy".to_string(), index.to_string());
+        }
+        attributes
+      };
       vec![NodeData::Element {
         tag:        "m:mtext".to_string(),
         attributes: (!attributes.is_empty()).then_some(attributes),

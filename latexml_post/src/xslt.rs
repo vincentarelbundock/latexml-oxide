@@ -973,9 +973,23 @@ impl Processor for XSLT {
     // we don't lean on libxslt's undocumented thread-safety (mirroring
     // the caution that resolved KWARC/rust-libxslt issue #6).
     let result_doc = with_cached_stylesheet(&stylesheet_path, |stylesheet| {
-      stylesheet
+      #[cfg(feature = "compiler-observers")]
+      let observation = latexml_core::observer::current()
+        .and_then(|hooks| hooks.xslt)
+        .map(|observer| {
+          let name = stylesheet_path.strip_prefix(embedded_xslt::URL_PREFIX);
+          let (copy, finish) = observer(name, &transform_doc);
+          (copy.map(|doc| (doc, params.clone())), finish)
+        });
+      let output = stylesheet
         .transform(transform_doc, params)
-        .map_err(|e| PostError::Processing(format!("XSLT transformation failed: {}", e)))
+        .map_err(|e| PostError::Processing(format!("XSLT transformation failed: {}", e)))?;
+      #[cfg(feature = "compiler-observers")]
+      if let Some((copy, finish)) = observation {
+        let diagnostic = copy.and_then(|(doc, params)| stylesheet.transform(doc, params).ok());
+        finish(&output, diagnostic);
+      }
+      Ok(output)
     })?;
     // Transform done — the libxslt-global critical section is over. Release the
     // lock BEFORE wrapping the result: `result_doc` is the transform's fresh,

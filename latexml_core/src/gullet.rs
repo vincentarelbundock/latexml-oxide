@@ -2754,6 +2754,10 @@ fn invoke_expansion(token: Token, defn: &std::rc::Rc<dyn Definition>) -> Result<
       }
     }
   }
+  #[cfg(feature = "compiler-observers")]
+  if let Some(hook) = crate::observer::current() {
+    (hook.expanded)(token.loc, &mut invoked);
+  }
   if *TRACE_GROUP_END {
     // Print per-event {macro, delta} so post-processing can sum
     // by-macro to find which expandable CS contributes net +/- 1
@@ -3545,6 +3549,10 @@ pub fn read_balanced_with_close(
                   crate::stack_guard::maybe_grow(|| defn.invoke(false))?
                 };
                 crate::token::inherit_field_prov(token.prov, &mut expansion);
+                #[cfg(feature = "compiler-observers")]
+                if let Some(hook) = crate::observer::current() {
+                  (hook.expanded)(token.loc, &mut expansion);
+                }
                 if expansion.is_empty() {
                   continue;
                 }

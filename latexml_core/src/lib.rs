@@ -53,6 +53,8 @@ pub mod list;
 /// The mouth is a thin interface over a file, responsible for reading characters and associating
 /// them with catcodes
 pub mod mouth;
+#[cfg(feature = "compiler-observers")]
+pub mod observer;
 /// The abstraction layer used by the Gullet to read arguments for the various kinds of TeX object
 /// definitions
 pub mod parameter;

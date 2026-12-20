@@ -569,7 +569,10 @@ impl Expandable {
         Ok(result)
       },
       Some(ExpansionBody::Tokens(tokens)) => {
-        let result = if self.paramlist.is_none() {
+        #[cfg(feature = "compiler-observers")]
+        let invocation = get_current_token().map_or(0, |token| token.loc);
+        #[allow(unused_mut)]
+        let mut result = if self.paramlist.is_none() {
           // Case: Trivial macro
           // Profiling: not implemented (Perl: startProfiling($profiled, 'expand'))
           // Tracing: Perl prints tracingCSName -> tracetoString(expansion)
@@ -598,11 +601,21 @@ impl Expandable {
             for arg in args.iter() {
               args_tks.push(arg.as_tokens()?);
             }
-            tokens.substitute_parameters(args_tks.as_slice())
+            tokens.substitute_parameters_impl(
+              args_tks.as_slice(),
+              #[cfg(feature = "compiler-observers")]
+              Some(invocation),
+            )
           } else {
             tokens.clone()
           }
         };
+        #[cfg(feature = "compiler-observers")]
+        if (self.paramlist.is_none() || !self.has_cc_arg)
+          && let Some(hook) = crate::observer::current()
+        {
+          (hook.substitute)(result.unlist_mut(), invocation, false);
+        }
         // Profiling: Perl appends T_MARKER(profiled) for exclusive profiling
         // Not implemented — silently skip
         Ok(result)

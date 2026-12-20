@@ -1710,19 +1710,37 @@ thread_local! {
     const { std::cell::RefCell::new(Vec::new()) };
 }
 
+impl Token {
+  /// Notify a scoped observer of case conversion without changing normal output.
+  #[inline]
+  pub fn with_transformed_text_origin(self, _original: Token) -> Self {
+    #[cfg(feature = "compiler-observers")]
+    if let Some(hook) = crate::observer::current() {
+      return (hook.transform)(self, _original);
+    }
+    self
+  }
+}
+
 /// Append a token's source start, returning its 1-based handle (`0` is reserved
 /// for "no origin"). Only called on the source-map precision path.
 #[cfg(feature = "token-locators")]
 pub fn push_token_origin(source: SymStr, line: u32, col: u32) -> u32 {
-  TOKEN_ORIGINS.with(|o| {
-    let mut v = o.borrow_mut();
-    v.push(TokenStart {
-      source,
-      line,
-      col,
-      inherited: false,
-    });
-    v.len() as u32 // index + 1
+  append_origin(TokenStart {
+    source,
+    line,
+    col,
+    inherited: false,
+  })
+}
+
+/// Allocate an occurrence-specific handle without mutating a shared token start.
+#[cfg(feature = "token-locators")]
+pub fn append_origin(start: TokenStart) -> u32 {
+  TOKEN_ORIGINS.with(|origins| {
+    let mut origins = origins.borrow_mut();
+    origins.push(start);
+    origins.len() as u32
   })
 }
 
@@ -1736,7 +1754,7 @@ pub fn push_inherited_origin(handle: u32) -> u32 {
   if handle == 0 {
     return 0;
   }
-  TOKEN_ORIGINS.with(|o| {
+  let inherited = TOKEN_ORIGINS.with(|o| {
     let mut v = o.borrow_mut();
     let Some(mut start) = v.get((handle - 1) as usize).copied() else {
       return 0;
@@ -1744,13 +1762,30 @@ pub fn push_inherited_origin(handle: u32) -> u32 {
     start.inherited = true;
     v.push(start);
     v.len() as u32
-  })
+  });
+  #[cfg(feature = "compiler-observers")]
+  if inherited != 0
+    && let Some(hook) = crate::observer::current()
+  {
+    (hook.inherit)(handle, inherited);
+  }
+  inherited
 }
 
 /// Resolve a token `loc` handle to its origin (`None` for the `0` sentinel or an
 /// out-of-range handle).
 #[cfg(feature = "token-locators")]
 pub fn get_token_origin(handle: u32) -> Option<TokenStart> {
+  #[cfg(feature = "compiler-observers")]
+  if crate::observer::current().is_some_and(|hook| !(hook.visible)(handle)) {
+    return None;
+  }
+  raw_origin(handle)
+}
+
+/// Read the original location without going through the visibility callback.
+#[cfg(feature = "token-locators")]
+pub fn raw_origin(handle: u32) -> Option<TokenStart> {
   if handle == 0 {
     return None;
   }
@@ -1759,7 +1794,13 @@ pub fn get_token_origin(handle: u32) -> Option<TokenStart> {
 
 /// Reset the arena at the start of a conversion (handles are per-conversion).
 #[cfg(feature = "token-locators")]
-pub fn clear_token_origins() { TOKEN_ORIGINS.with(|o| o.borrow_mut().clear()); }
+pub fn clear_token_origins() {
+  TOKEN_ORIGINS.with(|o| o.borrow_mut().clear());
+  #[cfg(feature = "compiler-observers")]
+  if let Some(hook) = crate::observer::current() {
+    (hook.reset)();
+  }
+}
 
 #[cfg(test)]
 mod tests {
