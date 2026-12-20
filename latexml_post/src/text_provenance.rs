@@ -150,10 +150,8 @@ fn collect(
   output: &mut Vec<HtmlText>,
   inside_mathml: bool,
 ) {
-  let inside_mathml = inside_mathml
-    || real
-      .get_namespace()
-      .is_some_and(|ns| ns.get_href() == "http://www.w3.org/1998/Math/MathML");
+  // The HTML stylesheet emits unprefixed math without an explicit namespace.
+  let inside_mathml = inside_mathml || real.get_name() == "math";
   let shadow = shadow.filter(|shadow| same_shape(real, shadow));
   if is_text(real) {
     let text = real.get_content();

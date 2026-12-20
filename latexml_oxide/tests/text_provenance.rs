@@ -189,7 +189,21 @@ fn discontinuities_keep_file_line_and_structural_context() {
     29,
   );
 
-  let (math, _) = occurrences(&nodes, "inner words")[0];
+  let (math, offset) = occurrences(&nodes, "inner words")[0];
+  assert_source(
+    (math, offset),
+    "inner words",
+    MacroArgument,
+    "discontinuities.tex",
+    22,
+    16,
+  );
+  assert_eq!(math.root, "body");
+  let (variable, _) = occurrences(&nodes, "x")
+    .into_iter()
+    .find(|(n, _)| n.text == "x")
+    .unwrap();
+  assert_eq!(variable.runs[0].origin, OriginKind::Unknown);
   let (prose, _) = occurrences(&nodes, "Math:")[0];
   assert_ne!(math.path, prose.path);
 }
