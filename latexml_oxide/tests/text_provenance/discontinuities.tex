@@ -1,0 +1,23 @@
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+\newcommand{\nested}[1]{\textbf{#1} and #1}
+\newcommand{\early}{\textit{Defined before visible paragraphs}}
+
+Hello% comment
+ world.
+
+\input{chapter}
+
+Same paragraph.
+
+Same paragraph.
+
+Accents: café; emoji: 😀.
+
+Quotes: ``hello''; ligature: \ae; dashes: -- ---.
+
+\nested{\textit{Canada}}. \early.
+
+Math: $x+\text{inner words}$.
+\end{document}
